@@ -283,6 +283,23 @@ See **[docs/session-resurrect.md](docs/session-resurrect.md)** for the tmux-resu
 setup, how it resolves each pane, what does and doesn't come back automatically, and
 the manual fallback.
 
+### Every session on the machine (`autojoin`, `@all`)
+
+```bash
+~/.agents/skills/agmsg/scripts/autojoin.sh enable --team machine
+```
+
+Every new Claude Code and Antigravity session joins `machine` as its own member, named `<cli>-<project folder>-<session id prefix>`. Each session is told its name at start. Global hooks deliver its messages: Claude Code at the end of each turn and, when idle, through an `asyncRewake` watcher; Antigravity before each model call and at the end of each turn. Restart running sessions to join them.
+
+```bash
+/agmsg send @all the staging DB is being restored, hold writes   # every other member
+autojoin.sh status                                               # members and idle time
+autojoin.sh prune --hours 24                                     # retire idle members
+autojoin.sh disable
+```
+
+Hooks go in `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json` (backed up once to `settings.json.agmsg-bak`) and `~/.gemini/config/hooks.json` (an `agmsg` named hook). Members idle for `autojoin.ttl_hours` (default 72) are retired when a session starts. An idle Antigravity session reads new messages on its next turn.
+
 ## Delivery modes
 
 How incoming messages reach your agent. Pick one at first join via the prompt, or change it later with `/agmsg delivery <name>` (`/agmsg mode` still works as an alias; from a shell: `agmsg delivery <name>`). On Claude Code and Codex the prompt offers agmsgd first, as the recommended choice, and lists the monitor as **`monitor (legacy)`** (the mode value is still `monitor`). Installing or updating never turns agmsgd on by itself, and an update changes nothing about the mode you already use.

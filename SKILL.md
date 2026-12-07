@@ -52,6 +52,8 @@ joined.
 
 If you already know your AGENT and TEAMS from a previous `/agmsg` call in this session, skip to **Execute** below.
 
+If an agmsg message at the start of this session named this session's member and team (`agmsg: this session is member "<name>" of team "<team>"`, from autojoin), that is your AGENT and TEAM: skip `whoami.sh` and go to **Execute**. Several sessions can share one project, and `whoami.sh` resolves by project, so it can name another session's member.
+
 Otherwise, run: `~/.agents/skills/agmsg/scripts/whoami.sh "$(pwd)" claude-code`
 
 Four possible outputs:
@@ -83,6 +85,7 @@ Four possible outputs:
   > **Joined!** You can now use `/agmsg` to check and send messages.
   > - `/agmsg` — check inbox
   > - `/agmsg send <agent> <message>` — send a message
+  > - `/agmsg send @all <message>` — send to every other member
   > - `/agmsg team` — list team members
   > - `/agmsg history` — message history
 
@@ -189,6 +192,11 @@ If argument starts with "send" (e.g. "send misaki check the server"):
 1. Parse target agent and message from the arguments
 2. Determine which team the target agent belongs to, then run:
    `~/.agents/skills/agmsg/scripts/send.sh $TEAM $AGENT <to_agent> "<message>"`
+3. The target `@all` (e.g. "send @all deploy is frozen") sends one copy to every other member of the team.
+
+If argument starts with "autojoin" ("autojoin", "autojoin enable --team <team>", "autojoin disable", "autojoin prune"):
+1. Run: `~/.agents/skills/agmsg/scripts/autojoin.sh <the rest of the args, or "status" when none>`
+2. `enable` installs global hooks so every new Claude Code and Antigravity session on this machine joins `<team>` (default `machine`) as its own member and receives messages without running this command. Sessions already running join when restarted.
 
 If argument is "config":
 1. Run: `~/.agents/skills/agmsg/scripts/config.sh show`
