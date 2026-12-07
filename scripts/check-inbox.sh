@@ -126,9 +126,18 @@ SESSION_ID=$(printf '%s' "$INPUT" \
   | sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
   | head -1)
 [ -z "$SESSION_ID" ] && SESSION_ID="${GROK_SESSION_ID:-}"
-# Normalized to the per-process instance id (#93), which is the token the
-# actas owner file is keyed on.
-[ -n "$SESSION_ID" ] && SESSION_ID="$(agmsg_normalize_instance_id "$SESSION_ID" "$TYPE")"
+# The bare id keys autojoin's per-session seat records (lib/autojoin.sh).
+RAW_SESSION_ID="$SESSION_ID"
+
+# A hook entry that cannot know the project (one installed globally rather than
+# in a project's own hook file) passes "-": the project is the session's cwd
+# from the hook input.
+if [ "$PROJECT" = "-" ]; then
+  PROJECT=$(printf '%s' "$INPUT" \
+    | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | head -1)
+  [ -n "$PROJECT" ] || PROJECT="$PWD"
+fi
 
 # No deferral to a live watcher (#694).
 #
@@ -162,12 +171,32 @@ SESSION_ID=$(printf '%s' "$INPUT" \
 # nearest ancestor / sibling worktree) before the identity lookup — the
 # whoami.sh path did this resolution, and identities.sh itself is an exact
 # registry lookup by design (its other callers rely on that).
-PROJECT="$(agmsg_resolve_project "$PROJECT" "$TYPE")"
+#
+# A session that autojoin registered has its own seat, keyed by its session id,
+# and that seat wins over the project's registrations: several sessions of one
+# type in one project are separate members, which the (project, type) lookup
+# below cannot tell apart.
+AUTOJOIN_SEAT=""
+if [ -n "$RAW_SESSION_ID" ]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/lib/autojoin.sh"
+  AUTOJOIN_SEAT="$(agmsg_autojoin_seat "$TYPE" "$RAW_SESSION_ID" 2>/dev/null || true)"
+fi
 
-# Consume exact (team, agent) TSV rows instead of independently flattened
-# agent/team lists. For multiple agents, preserve the existing first-agent
-# policy, but subscribe only to that agent's actual team rows.
-IDENTITIES=$("$SCRIPT_DIR/identities.sh" "$PROJECT" "$TYPE")
+if [ -n "$AUTOJOIN_SEAT" ]; then
+  # An autojoin seat is never actas-locked, so its id needs no normalizing.
+  IDENTITIES="$AUTOJOIN_SEAT"
+else
+  # Normalized to the per-process instance id (#93), which is the token the
+  # actas owner file is keyed on.
+  [ -n "$SESSION_ID" ] && SESSION_ID="$(agmsg_normalize_instance_id "$SESSION_ID" "$TYPE")"
+  PROJECT="$(agmsg_resolve_project "$PROJECT" "$TYPE")"
+
+  # Consume exact (team, agent) TSV rows instead of independently flattened
+  # agent/team lists. For multiple agents, preserve the existing first-agent
+  # policy, but subscribe only to that agent's actual team rows.
+  IDENTITIES=$("$SCRIPT_DIR/identities.sh" "$PROJECT" "$TYPE")
+fi
 [ -n "$IDENTITIES" ] || exit 0
 
 AGENT=""
@@ -223,7 +252,10 @@ if [ -f "$MARKER" ]; then
   now=$(date +%s)
   # Prefer the new delivery.turn.check_interval; fall back to legacy
   # hook.check_interval for users who haven't migrated.
-  INTERVAL=$("$SCRIPT_DIR/config.sh" get delivery.turn.check_interval "")
+  # AGMSG_CHECK_INTERVAL is set by hook entries that want their own cooldown
+  # (autojoin's global entries use a short one).
+  INTERVAL="${AGMSG_CHECK_INTERVAL:-}"
+  [ -z "$INTERVAL" ] && INTERVAL=$("$SCRIPT_DIR/config.sh" get delivery.turn.check_interval "")
   [ -z "$INTERVAL" ] && INTERVAL=$("$SCRIPT_DIR/config.sh" get hook.check_interval 60)
   case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=60 ;; esac
   if [ $(( now - last )) -lt "$INTERVAL" ]; then
