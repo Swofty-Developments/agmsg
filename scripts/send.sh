@@ -88,6 +88,44 @@ source "$SCRIPT_DIR/lib/type-registry.sh"
 # never bypass team-name path safety.
 agmsg_validate_team_name "$TEAM" || exit 1
 
+# `@all` sends one copy to every other member of the team, each through this
+# same script, so every per-recipient step (roster check, agmsgd notice, type
+# message hooks) runs exactly as it does for a single recipient.
+if [ "$TO" = "@all" ]; then
+  _bc_config="$SCRIPT_DIR/../teams/$TEAM/config.json"
+  [ -f "$_bc_config" ] || die "team '$TEAM' has no registered agents"
+  _bc_q="'"
+  _bc_from_sql=${FROM//$_bc_q/$_bc_q$_bc_q}
+  _bc_members=$(agmsg_sqlite_mem "
+    WITH raw(json) AS (SELECT CAST(readfile('$(agmsg_sql_readfile_path "$_bc_config")') AS TEXT)),
+    cfg(json) AS (SELECT CASE WHEN json_valid(json) THEN json END FROM raw)
+    SELECT key FROM cfg, json_each(json_extract(cfg.json, '\$.agents'))
+    WHERE key <> '$_bc_from_sql' ORDER BY key;
+  ")
+  [ -n "$_bc_members" ] || die "nobody else is registered in team '$TEAM'"
+  _bc_body="$BODY_NUL_FILE"
+  if [ -z "$_bc_body" ]; then
+    _bc_body="$(mktemp "${TMPDIR:-/tmp}/agmsg-body.XXXXXX")" || die "cannot create a temporary file for the broadcast body"
+    trap 'rm -f "$_bc_body"' EXIT
+    printf '%s' "$BODY" > "$_bc_body"
+  fi
+  _bc_force=()
+  [ "$FORCE" -eq 1 ] && _bc_force=(--force)
+  _bc_sent=0
+  _bc_failed=0
+  while IFS= read -r _bc_to; do
+    [ -n "$_bc_to" ] || continue
+    if bash "$SCRIPT_DIR/send.sh" "$TEAM" "$FROM" "$_bc_to" --body-file "$_bc_body" ${_bc_force[@]+"${_bc_force[@]}"}; then
+      _bc_sent=$((_bc_sent + 1))
+    else
+      _bc_failed=$((_bc_failed + 1))
+    fi
+  done <<< "$_bc_members"
+  echo "Broadcast to $_bc_sent member(s) of team $TEAM"
+  [ "$_bc_failed" -eq 0 ] || exit 1
+  exit 0
+fi
+
 # A seat that sends names its own pane if it is not named (self-name.sh): the
 # 1.3.0 rule that every live seat's terminal id/name is right in any state,
 # tied to the action rather than to a CLI's boot path. Best-effort, never fails
