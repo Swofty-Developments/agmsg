@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Delivery mode is represented by an agmsg rule-file marker; the marker alone
 # does not start agy.
+#
+# turn mode also writes the "agmsg" entry of the project's .agent/hooks.json:
+# agy runs check-inbox.sh before every model call (PreInvocation) and when the
+# turn ends (Stop), so messages reach a seat a person types into without the
+# TUI supervisor. monitor and off remove that entry.
+# shellcheck disable=SC1091
+. "$SKILL_DIR/scripts/lib/agy-hooks.sh"
+_agmsg_agy_project_hooks() {   # <project> <mode>
+  local file="$1/.agent/hooks.json"
+  case "$2" in
+    turn|both) agmsg_agy_hooks_set "$file" "$(agmsg_agy_delivery_entry "$SKILL_DIR" "$1")" ;;
+    *) agmsg_agy_hooks_set "$file" "" ;;
+  esac
+}
 agmsg_delivery_apply() {
   local type="$1" project="$2" mode="$3"
   # Refuse before any write: an empty SKILL_DIR would render broken guidance
@@ -11,9 +25,11 @@ agmsg_delivery_apply() {
   [ -n "${SKILL_DIR:-}" ] || { echo "agmsg_delivery_apply (antigravity): SKILL_DIR is not set; refusing rather than writing a broken rule file" >&2; return 1; }
   if [ "$mode" != monitor ]; then
     node "$SKILL_DIR/scripts/drivers/types/antigravity/antigravity-mode.mjs" stop "$project" || return 1
-    rulefile_apply "$@"
+    rulefile_apply "$@" || return 1
+    _agmsg_agy_project_hooks "$project" "$mode"
     return
   fi
+  _agmsg_agy_project_hooks "$project" off || return 1
   local file; file="$(resolve_hooks_file "$type" "$project")"
   mkdir -p "$(dirname "$file")"
   # Do not overwrite a custom rule file. An existing marker is idempotent.

@@ -60,6 +60,14 @@ STOP_OUTPUT="$(agmsg_type_get "$TYPE" stop_output 2>/dev/null || true)"
 # same data-driven approach as stop_output. Measured on codex-cli 0.149.1:
 # hookSpecificOutput. An unknown/unset value emits nothing rather than a guess.
 POSTTOOL_OUTPUT="$(agmsg_type_get "$TYPE" posttooluse_output 2>/dev/null || true)"
+# The word that keeps a runtime from stopping. Claude Code and Codex read
+# "block"; Antigravity reads "continue" (agy hooks.json Stop contract).
+STOP_DECISION="$(agmsg_type_get "$TYPE" stop_block_decision 2>/dev/null || true)"
+[ -n "$STOP_DECISION" ] || STOP_DECISION=block
+# The wire shape for a PreInvocation payload (Antigravity runs that event before
+# every model call). "injectSteps" is a system message the model reads and that
+# stays in the conversation, so delivery through it is marked read.
+PREINV_OUTPUT="$(agmsg_type_get "$TYPE" preinvocation_output 2>/dev/null || true)"
 
 # Status (nothing-to-deliver / cooldown) output. For PostToolUse this stays
 # SILENT: codex 0.149.1 treats malformed post-tool-use JSON as a failure, and an
@@ -72,7 +80,7 @@ POSTTOOL_OUTPUT="$(agmsg_type_get "$TYPE" posttooluse_output 2>/dev/null || true
 # ones those are -- and that is how one of three ends up unguarded.
 EMIT_RC=0
 emit_status_json() {
-  [ "$EVENT" = "PostToolUse" ] && return 0
+  case "$EVENT" in PostToolUse|PreInvocation) return 0 ;; esac
   [ "$STOP_OUTPUT" = "json" ] || return 0
   printf '{\n  "continue": true,\n  "systemMessage": "%s"\n}\n' "$1" || EMIT_RC=$?
 }
@@ -113,6 +121,9 @@ SESSION_ID=$(printf '%s' "$INPUT" \
   | head -1)
 [ -z "$SESSION_ID" ] && SESSION_ID=$(printf '%s' "$INPUT" \
   | sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+  | head -1)
+[ -z "$SESSION_ID" ] && SESSION_ID=$(printf '%s' "$INPUT" \
+  | sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
   | head -1)
 [ -z "$SESSION_ID" ] && SESSION_ID="${GROK_SESSION_ID:-}"
 # Normalized to the per-process instance id (#93), which is the token the
@@ -201,6 +212,8 @@ fi
 # was answering two questions — the same shape reviews keep flagging.)
 if [ "$EVENT" = "PostToolUse" ]; then
   MARKER="$SKILL_DIR/run/.lastcheck-$AGENT.posttooluse"
+elif [ "$EVENT" = "PreInvocation" ]; then
+  MARKER="$SKILL_DIR/run/.lastcheck-$AGENT.preinvocation"
 else
   MARKER="$SKILL_DIR/run/.lastcheck-$AGENT"
 fi
@@ -480,11 +493,21 @@ if [ -n "$OUTPUT" ]; then
       # PENDING_MARKS, exactly as the line above it does.
       *) EMIT_RC=0 ;;
     esac
+  elif [ "$EVENT" = "PreInvocation" ]; then
+    # Antigravity's before-every-model-call event. Measured on agy 1.5.25: the
+    # model reads an injected systemMessage. An unknown shape emits nothing and
+    # drops the pending marks, so the rows stay unread for the Stop path.
+    case "$PREINV_OUTPUT" in
+      injectSteps)
+        printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$ESCAPED" || EMIT_RC=$?
+        ;;
+      *) EMIT_RC=0; PENDING_MARKS=() ;;
+    esac
   else
     # Use the shell builtin so a closed stdout stays a failed delivery.
     # Some cat implementations reopen missing standard fds on /dev/null and
     # return success, which would consume messages without delivering them.
-    printf '{\n  "decision": "block",\n  "reason": "%s"\n}\n' "$ESCAPED" || EMIT_RC=$?
+    printf '{\n  "decision": "%s",\n  "reason": "%s"\n}\n' "$STOP_DECISION" "$ESCAPED" || EMIT_RC=$?
   fi
   # A test-only observation point, and the reason it has to be HERE rather than
   # in the test: the failure this ordering exists for makes stdout unwritable, so
